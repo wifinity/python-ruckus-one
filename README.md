@@ -645,7 +645,8 @@ result = client.wifi_networks.activate_at_venue(
     network_id=network["id"]
 )
 
-# List all networks activated at the venue
+# List all networks activated at the venue: one row per network with venueId,
+# networkId, isAllApGroups and apGroups ([{apGroupId, radioTypes, vlanId}])
 venue_networks = client.wifi_networks.list_venue_networks(venue_id=venue["id"])
 
 # Deactivate network at venue
