@@ -139,9 +139,9 @@ The project is “client library first”: the canonical entry is `RuckusOneClie
       - `wlan["type"]` is set from top-level `type` (and `type` is also included at top-level for the base required-field validation).
     - Validates `type` against `_VALID_NETWORK_TYPES = ["aaa","dpsk","guest","hotspot20","open","psk"]` (lowercase only).
     - Provides network activation/deactivation + venue-specific settings APIs:
-      - `activate_at_venue(venue_id, network_id)` -> `POST /networkActivations`
-      - `deactivate_at_venue(network_venue_id|list)` -> `DELETE /networkActivations` with JSON array
-      - `list_venue_networks(venue_id, network_id=None)` -> `POST /networkActivations/query`
+      - `activate_at_venue(venue_id, network_id)` -> `PUT /venues/{venue}/wifiNetworks/{network}` with `{}` (idempotent)
+      - `deactivate_at_venue(venue_id, network_id)` -> `DELETE /venues/{venue}/wifiNetworks/{network}`
+      - `list_venue_networks(venue_id, network_id=None)` -> `POST /venues/wifiNetworks/query`, flattened to one row per activation
       - `get_venue_settings(venue_id, network_id)` -> `GET /venues/{venue}/wifiNetworks/{network}/settings`
       - `update_venue_settings(...)` -> `PUT .../settings`
   - Gotchas:

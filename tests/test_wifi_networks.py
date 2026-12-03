@@ -178,81 +178,69 @@ def test_wifi_networks_activate_at_venue_empty_response(mock_client):
 
 
 def test_wifi_networks_list_venue_networks(mock_client):
-    """Test listing networks at a venue."""
+    """A venue's activations come from POST /venues/wifiNetworks/query."""
     mock_client.post.return_value = {
-        "data": [{"networkId": "network_1", "venueId": "venue_1"}]
+        "data": [{"venueId": "venue_1", "networks": [{"networkId": "network_1"}]}]
     }
 
-    resource = WiFiNetworksResource(mock_client)
-    activations = resource.list_venue_networks("venue_1")
+    activations = WiFiNetworksResource(mock_client).list_venue_networks("venue_1")
 
-    assert len(activations) == 1
+    assert activations == [{"venueId": "venue_1", "networkId": "network_1"}]
     mock_client.post.assert_called_once_with(
-        "/networkActivations/query",
-        json={"venueId": "venue_1", "page": 1, "pageSize": 100},
+        "/venues/wifiNetworks/query", json={"venueIds": ["venue_1"]}
     )
 
 
 def test_wifi_networks_list_venue_networks_with_network_id(mock_client):
-    """Test listing networks at a venue with network ID filter."""
+    """A network ID is sent as ``networkIds``."""
     mock_client.post.return_value = {
-        "data": [{"networkId": "network_1", "venueId": "venue_1"}]
+        "data": [{"venueId": "venue_1", "networks": [{"networkId": "network_1"}]}]
     }
 
-    resource = WiFiNetworksResource(mock_client)
-    activations = resource.list_venue_networks("venue_1", network_id="network_1")
+    activations = WiFiNetworksResource(mock_client).list_venue_networks(
+        "venue_1", network_id="network_1"
+    )
 
     assert len(activations) == 1
     mock_client.post.assert_called_once_with(
-        "/networkActivations/query",
-        json={
-            "venueId": "venue_1",
-            "networkId": "network_1",
-            "page": 1,
-            "pageSize": 100,
-        },
+        "/venues/wifiNetworks/query",
+        json={"venueIds": ["venue_1"], "networkIds": ["network_1"]},
     )
 
 
-def test_wifi_networks_list_venue_networks_with_fields(mock_client):
-    """Test that the fields selector is forwarded (e.g. apGroups membership)."""
+def test_wifi_networks_list_venue_networks_flattens_networks(mock_client):
+    """Each network under a venue becomes one row carrying the venue ID."""
+    specific = {
+        "networkId": "n1",
+        "isAllApGroups": False,
+        "apGroups": [{"apGroupId": "grp_1", "vlanId": 10, "radioTypes": ["5-GHz"]}],
+    }
+    all_groups = {"networkId": "n2", "isAllApGroups": True, "allApGroupsVlanId": 20}
     mock_client.post.return_value = {
-        "data": [
-            {
-                "networkId": "network_1",
-                "venueId": "venue_1",
-                "isAllApGroups": False,
-                "apGroups": [{"apGroupId": "grp_1", "id": "membership_1"}],
-            }
-        ]
+        "data": [{"venueId": "venue_1", "networks": [specific, all_groups]}]
     }
 
-    resource = WiFiNetworksResource(mock_client)
-    activations = resource.list_venue_networks(
-        "venue_1", network_id="network_1", fields=["apGroups"]
-    )
+    activations = WiFiNetworksResource(mock_client).list_venue_networks("venue_1")
 
-    assert activations[0]["apGroups"][0]["apGroupId"] == "grp_1"
-    mock_client.post.assert_called_once_with(
-        "/networkActivations/query",
-        json={
-            "venueId": "venue_1",
-            "networkId": "network_1",
-            "page": 1,
-            "pageSize": 100,
-            "fields": ["apGroups"],
-        },
-    )
+    assert activations == [
+        {"venueId": "venue_1", **specific},
+        {"venueId": "venue_1", **all_groups},
+    ]
 
 
 def test_wifi_networks_list_venue_networks_drops_other_venues_and_networks(mock_client):
     """Rows for another venue or network are dropped; rows without the key are kept."""
     mock_client.post.return_value = {
         "data": [
-            {"id": "keep", "venueId": "venue_1", "networkId": "network_1"},
-            {"id": "other_venue", "venueId": "venue_2", "networkId": "network_1"},
-            {"id": "other_net", "venueId": "venue_1", "networkId": "network_2"},
-            {"id": "no_keys"},
+            {
+                "venueId": "venue_1",
+                "networks": [
+                    {"networkId": "network_1"},
+                    {"networkId": "network_2"},
+                    {"isAllApGroups": True},
+                ],
+            },
+            {"venueId": "venue_2", "networks": [{"networkId": "network_1"}]},
         ]
     }
 
@@ -260,60 +248,59 @@ def test_wifi_networks_list_venue_networks_drops_other_venues_and_networks(mock_
         "venue_1", network_id="network_1"
     )
 
-    assert [a["id"] for a in activations] == ["keep", "no_keys"]
+    assert activations == [
+        {"venueId": "venue_1", "networkId": "network_1"},
+        {"venueId": "venue_1", "isAllApGroups": True},
+    ]
 
 
 def test_wifi_networks_list_venue_networks_venue_only_keeps_all_networks(mock_client):
     mock_client.post.return_value = {
         "data": [
-            {"id": "a", "venueId": "venue_1", "networkId": "n1"},
-            {"id": "b", "venueId": "venue_1", "networkId": "n2"},
-            {"id": "c", "venueId": "venue_2", "networkId": "n1"},
+            {
+                "venueId": "venue_1",
+                "networks": [{"networkId": "n1"}, {"networkId": "n2"}],
+            },
+            {"venueId": "venue_2", "networks": [{"networkId": "n1"}]},
         ]
     }
 
     activations = WiFiNetworksResource(mock_client).list_venue_networks("venue_1")
 
-    assert [a["id"] for a in activations] == ["a", "b"]
+    assert [a["networkId"] for a in activations] == ["n1", "n2"]
 
 
-def test_wifi_networks_list_venue_networks_follows_pages(mock_client):
-    """Every page of a venue's activations is fetched."""
-    resource = WiFiNetworksResource(mock_client)
-    resource._ACTIVATION_QUERY_PAGE_SIZE = 2
-    mock_client.post.side_effect = [
-        {"data": [{"id": "a1"}, {"id": "a2"}], "totalCount": 3},
-        {"data": [{"id": "a3"}], "totalCount": 3},
-    ]
-
-    activations = resource.list_venue_networks("venue_1")
-
-    assert [a["id"] for a in activations] == ["a1", "a2", "a3"]
-    assert [c.kwargs["json"]["page"] for c in mock_client.post.call_args_list] == [1, 2]
-
-
-def test_wifi_networks_list_venue_networks_stops_at_total_count(mock_client):
-    """A full last page ends the listing once totalCount is reached."""
-    resource = WiFiNetworksResource(mock_client)
-    resource._ACTIVATION_QUERY_PAGE_SIZE = 2
-    mock_client.post.return_value = {
-        "data": [{"id": "a1"}, {"id": "a2"}],
-        "totalCount": 2,
-    }
-
-    activations = resource.list_venue_networks("venue_1")
-
-    assert len(activations) == 2
-    mock_client.post.assert_called_once()
-
-
-def test_wifi_networks_list_venue_networks_empty_response(mock_client):
-    """An empty response is no activations."""
-    mock_client.post.return_value = {}
+@pytest.mark.parametrize(
+    "response",
+    [
+        None,
+        {},
+        [],
+        {"data": []},
+        {"data": None},
+        {"data": [{"venueId": "venue_1"}]},
+        {"data": [{"venueId": "venue_1", "networks": None}]},
+        {"data": ["junk", {"venueId": "venue_1", "networks": ["junk"]}]},
+    ],
+)
+def test_wifi_networks_list_venue_networks_empty_or_malformed_response(
+    mock_client, response
+):
+    """A response with no network entries is no activations."""
+    mock_client.post.return_value = response
 
     resource = WiFiNetworksResource(mock_client)
 
     assert resource.list_venue_networks("venue_1", network_id="network_1") == []
+    mock_client.post.assert_called_once()
+
+
+def test_wifi_networks_list_venue_networks_rejects_fields(mock_client):
+    """The query has no field selector, so ``fields`` is not accepted."""
+    with pytest.raises(TypeError):
+        WiFiNetworksResource(mock_client).list_venue_networks(  # type: ignore[call-arg]
+            "venue_1", fields=["apGroups"]
+        )
 
 
 def test_wifi_networks_set_ap_group_scope_specific(mock_client):

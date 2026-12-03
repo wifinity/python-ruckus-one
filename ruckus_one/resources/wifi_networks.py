@@ -135,45 +135,48 @@ class WiFiNetworksResource(BaseResource):
         """
         return cast(Optional[Dict[str, Any]], self.client.delete(f"{self.path}/{id}"))
 
-    _ACTIVATION_QUERY_PAGE_SIZE = 100
-
     def list_venue_networks(
         self,
         venue_id: Union[int, str],
         network_id: Optional[Union[int, str]] = None,
-        fields: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """List networks activated at a venue.
 
-        Uses POST /networkActivations/query with top-level ``venueId`` and
-        optional ``networkId`` keys and follows every page. The endpoint ignores
-        a ``filters`` key. Rows naming a different venue or network are dropped,
-        so an ignored filter cannot return another venue's activations.
+        Uses POST /venues/wifiNetworks/query with ``venueIds`` and optional
+        ``networkIds``. The endpoint answers in one response, grouped by venue;
+        this method flattens it to one row per activation, each carrying its
+        ``venueId`` alongside the network's activation settings (``networkId``,
+        ``isAllApGroups``, ``apGroups``, ``allApGroupsVlanId``,
+        ``allApGroupsRadioTypes``, ``scheduler``). ``apGroups`` entries hold
+        ``apGroupId``, ``radioTypes`` and ``vlanId`` but no AP group name.
+
+        Rows naming a different venue or network are dropped, so a filter the
+        API ignores cannot return another venue's activations.
 
         Args:
             venue_id: Venue ID
             network_id: Optional network ID to filter by specific network
-            fields: Optional response-field selector. Pass ``["apGroups"]`` to have
-                each activation include its ``apGroups`` membership array (present
-                only when ``isAllApGroups`` is False); without it the response omits
-                per-AP-group membership.
 
         Returns:
             List of network activations for the venue
         """
         match: Dict[str, str] = {"venueId": str(venue_id)}
+        body: Dict[str, Any] = {"venueIds": [str(venue_id)]}
         if network_id is not None:
             match["networkId"] = str(network_id)
-        body: Dict[str, Any] = dict(match)
-        if fields is not None:
-            body["fields"] = list(fields)
+            body["networkIds"] = [str(network_id)]
 
-        rows = query_all(
-            self.client,
-            "/networkActivations/query",
-            body,
-            page_size=self._ACTIVATION_QUERY_PAGE_SIZE,
-        )
+        response = self.client.post("/venues/wifiNetworks/query", json=body)
+        venues = response.get("data") if isinstance(response, dict) else None
+
+        rows: List[Dict[str, Any]] = []
+        for venue in venues if isinstance(venues, list) else []:
+            if not isinstance(venue, dict):
+                continue
+            networks = venue.get("networks")
+            for network in networks if isinstance(networks, list) else []:
+                if isinstance(network, dict):
+                    rows.append({"venueId": venue.get("venueId"), **network})
         return [
             row
             for row in rows

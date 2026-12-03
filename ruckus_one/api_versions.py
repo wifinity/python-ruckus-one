@@ -104,7 +104,7 @@ ENDPOINTS: Tuple[Endpoint, ...] = (
     Endpoint("GET", "/wifiNetworks/{wifiNetworkId}", None, "1"),
     Endpoint("PUT", "/wifiNetworks/{wifiNetworkId}", "1", "1"),
     Endpoint("DELETE", "/wifiNetworks/{wifiNetworkId}", None, "1"),
-    Endpoint("POST", "/networkActivations/query", "1", None),
+    Endpoint("POST", "/venues/wifiNetworks/query", "1", "1"),
     Endpoint("PUT", "/venues/{venueId}/wifiNetworks/{wifiNetworkId}", "1", "1"),
     Endpoint("DELETE", "/venues/{venueId}/wifiNetworks/{wifiNetworkId}", None, "1"),
     Endpoint(

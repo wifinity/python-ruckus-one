@@ -58,7 +58,7 @@ class TestEndpointHeaders:
         assert endpoint.headers(has_body=False) == {"Accept": media_type("1")}
 
     def test_request_only_version(self):
-        endpoint = Endpoint("POST", "/networkActivations/query", "1", None)
+        endpoint = Endpoint("POST", "/example/query", "1", None)
         assert endpoint.headers(has_body=True) == {"Content-Type": media_type("1")}
 
     def test_unversioned_endpoint_sends_nothing(self):

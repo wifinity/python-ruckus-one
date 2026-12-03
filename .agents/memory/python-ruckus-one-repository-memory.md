@@ -142,7 +142,7 @@ The project is “client library first”: the canonical entry is `RuckusOneClie
       - CRUD on `/wifiNetworks`; `all()`/`get(name=...)` page through `POST /wifiNetworks/query` (name lookup resolves the id, then `GET /wifiNetworks/{id}` for the full object)
       - `activate_at_venue(venue_id, network_id)` -> `PUT /venues/{venue}/wifiNetworks/{network}` with `{}` (idempotent)
       - `deactivate_at_venue(venue_id, network_id)` -> `DELETE /venues/{venue}/wifiNetworks/{network}`
-      - `list_venue_networks(venue_id, network_id=None, fields=None)` -> pages `POST /networkActivations/query` with TOP-LEVEL `venueId`/`networkId` (live-verified 2026-11-25: any `filters` shape is ignored and returns the whole tenant) and drops rows for other venues/networks client-side
+      - `list_venue_networks(venue_id, network_id=None)` -> one `POST /venues/wifiNetworks/query` with `venueIds`/`networkIds` (no paging, no field selector); flattens the per-venue `networks` arrays to one row per activation with `venueId` added, and drops rows for other venues/networks client-side. `apGroups` entries carry `apGroupId`/`radioTypes`/`vlanId` but no AP group name
       - `get_venue_settings(venue_id, network_id)` -> `GET /venues/{venue}/wifiNetworks/{network}/settings`
       - `update_venue_settings(...)` -> `PUT .../settings`
   - Gotchas:
@@ -296,7 +296,7 @@ The project is “client library first”: the canonical entry is `RuckusOneClie
 - Ruckus One API:
   - OAuth token endpoint: `/oauth2/token/{tenantId}`
   - Resources:
-    - `/venues`, `/venues/aps/query`, `/venues/{venueId}/aps`, `/wifiNetworks`, `/networkActivations/query`, and AP neighbor/query endpoints
+    - `/venues`, `/venues/aps/query`, `/venues/{venueId}/aps`, `/wifiNetworks`, `/venues/wifiNetworks/query`, and AP neighbor/query endpoints
     - `/activities/{requestId}` for async polling.
 
 ## 7) Entry Points / How Execution Starts
@@ -321,7 +321,7 @@ The project is “client library first”: the canonical entry is `RuckusOneClie
   - Ruckus publishes API changes in dated batches (around the 20th of each month) under "Change History" on docs.ruckus.cloud, announces planned changes under "Upcoming Changes", and serves each OpenAPI spec at `https://docs.ruckus.cloud/_spec/{api|deprecated_apis}/<slug>.json`.
   - Deprecated operations are listed in a separate "Deprecated APIs" section; policy says removal happens in an annual March window, but the 2026-11-20 batch deleted operations outside it.
   - The SDK calls no deprecated or removed operation (the 2026-11 drift report's 16 findings were migrated to `/wifiNetworks`, venue-scoped AP/activation endpoints and the `.../query` views).
-  - `POST /networkActivations/query` (used by `list_venue_networks`) is current but its only media type, v1, carries a "removed no sooner than 08/31/2026" notice; `POST /venues/wifiNetworks/query` is the likely successor (different row shape).
+  - The 2026-12-02 batch deleted the legacy `/networkActivations*` and `/networks*` families; `list_venue_networks` uses `POST /venues/wifiNetworks/query`, whose rows are grouped by venue and name AP groups by ID only.
 
 - Typing vs runtime shape mismatch:
   - `RuckusOneClient.post/put/delete` JSON type hints are `Optional[Dict]`, but several resources pass JSON arrays/lists (e.g. AP create sends `json=[ap_data]`; AP delete sends `json=[serialNumbers]`; Venues/WiFi uses dicts).
