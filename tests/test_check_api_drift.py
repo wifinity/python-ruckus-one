@@ -291,3 +291,198 @@ def test_main_fails_when_specs_unavailable(docs_site):
     docs_site({})
     assert drift.main([]) == 1
     assert drift.main(["--json"]) == 1
+
+
+NOTICE = "Version application/vnd.ruckus.v{} will be removed no sooner than {}."
+
+
+def test_removal_notices_parse_version_and_iso_date():
+    text = (
+        "Retrieve a profile. Content type application/vnd.ruckus.v1+json will be "
+        "removed no sooner than 08/31/2026. Version application/vnd.ruckus.v1.1+json "
+        "will be removed no sooner than 3/1/2027."
+    )
+    assert drift.removal_notices(text) == (("1", "2026-08-31"), ("1.1", "2027-03-01"))
+    assert drift.removal_notices("Get a venue.") == ()
+
+
+def test_index_keeps_removal_notices():
+    op = operation(request=[V("1")])
+    op["description"] = "Query. " + NOTICE.format("1+json", "08/31/2026")
+    index = drift.index_operations(
+        [("api/wifi", False, {"paths": {"/q": {"post": op}}})]
+    )
+    assert index[("POST", "/q")].removals == (("1", "2026-08-31"),)
+
+
+def removal_index(*removals):
+    op = drift.Operation("/q", "api/wifi", False, "1", None, tuple(removals))
+    return {("POST", "/q"): op}
+
+
+def test_compare_reports_removal_notice_on_pinned_version():
+    found = drift.compare(
+        [Endpoint("POST", "/q", "1", None)], removal_index(("1", "2026-08-31"))
+    )
+    assert [(f.kind, f.detail) for f in found] == [
+        ("deprecated", "v1 removed no sooner than 2026-08-31 (api/wifi)")
+    ]
+
+
+def test_compare_ignores_removal_notice_on_other_version():
+    index = removal_index(("1", "2026-08-31"))
+    assert drift.compare([Endpoint("POST", "/q", "2", None)], index) == []
+
+
+def test_compare_reports_removal_notice_on_unpinned_endpoint():
+    found = drift.compare([Endpoint("POST", "/q")], removal_index(("1", "2026-08-31")))
+    assert "deprecated" in [f.kind for f in found]
+
+
+def heading(level, text):
+    return {
+        "$$mdtype": "Tag",
+        "name": "Heading",
+        "attributes": {"level": level},
+        "children": [text],
+    }
+
+
+def notice_block(*items):
+    return {
+        "name": "blockquote",
+        "children": [
+            {
+                "name": "ul",
+                "children": [
+                    {"name": "li", "children": [{"name": "strong", "children": [k]}, v]}
+                    for k, v in items
+                ],
+            }
+        ],
+    }
+
+
+DEPRECATED_PAGE = {
+    "props": {
+        "ast": {
+            "name": "article",
+            "children": [
+                heading(1, "Wifi Services"),
+                {"name": "hr", "children": []},
+                heading(5, "POST /networkActivations/query"),
+                notice_block(
+                    ("Effective Date:", " Apr 15, 2026"),
+                    ("Deprecation Notice:", " will be removed on 08/31/2026"),
+                ),
+                {
+                    "name": "blockquote",
+                    "children": [{"name": "p", "children": ["Get"]}],
+                },
+                heading(5, "GET /venues/{venueId}/aps/{serialNumber}/clients"),
+                notice_block(("Effective Date:", " Apr 15, 2026")),
+                heading(5, "Not an operation"),
+            ],
+        }
+    }
+}
+
+
+def test_deprecation_notices_read_operations_and_removal_dates():
+    notices = drift.deprecation_notices(
+        DEPRECATED_PAGE, "2026-04/wifi_services_deprecated"
+    )
+    assert notices == [
+        drift.Notice(
+            "POST",
+            "/networkActivations/query",
+            "2026-04/wifi_services_deprecated",
+            "2026-08-31",
+        ),
+        drift.Notice(
+            "GET", "/venues/{}/aps/{}/clients", "2026-04/wifi_services_deprecated", None
+        ),
+    ]
+    assert drift.deprecation_notices({}, "x") == []
+
+
+def test_deprecated_pages_keep_only_deprecated_links():
+    batches = [
+        ("2026-04-02", [f"{drift.DOCS_URL}/change_history/2026-04/w/w_deprecated"]),
+        ("2026-12-02", [f"{drift.DOCS_URL}/change_history/2026-12/w/w_deleted"]),
+    ]
+    assert drift.deprecated_pages(batches) == [
+        f"{drift.DOCS_URL}/change_history/2026-04/w/w_deprecated"
+    ]
+
+
+def test_compare_reports_change_history_notice_once(index):
+    notice = drift.Notice("PUT", "/venues/{}", "2026-04/v_deprecated", "2026-08-31")
+    found = drift.compare(
+        [Endpoint("PUT", "/venues/{venueId}", "1", "1")], index, [notice]
+    )
+    assert [(f.kind, f.detail) for f in found] == [
+        ("deprecated", "change history 2026-04/v_deprecated, removal 2026-08-31")
+    ]
+    flagged = drift.Notice("GET", "/networks", "2026-04/w_deprecated", None)
+    found = drift.compare([Endpoint("GET", "/networks")], index, [flagged])
+    assert [f.detail for f in found] == ["in deprecated_apis/wifi-1"]
+
+
+def test_main_reads_change_history_deprecated_pages(monkeypatch, capsys):
+    sidebar = {
+        "items": [
+            {"link": "/api/venue-1.0"},
+            {
+                "label": "Change History",
+                "items": [
+                    {
+                        "label": "2026-04-02",
+                        "items": [{"link": "/change_history/2026-04/v/v_deprecated"}],
+                    }
+                ],
+            },
+        ]
+    }
+    page = {
+        "props": {
+            "ast": {
+                "children": [
+                    heading(5, "PUT /venues/{id}"),
+                    notice_block(
+                        ("Deprecation Notice:", " will be removed on 08/31/2026")
+                    ),
+                ]
+            }
+        }
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "sidebar-api" in url:
+            return httpx.Response(200, json=sidebar)
+        if "sidebar-deprecated_apis" in url:
+            return httpx.Response(
+                200, json={"items": [{"link": "/deprecated_apis/wifi-1.0"}]}
+            )
+        if url.endswith("/page-data/change_history/2026-04/v/v_deprecated/data.json"):
+            return httpx.Response(200, json=page)
+        if "upcoming-changes" in url:
+            return httpx.Response(200, json=UPCOMING_PAGE)
+        for name, body in {"venue-1.0": CURRENT, "wifi-1.0": DEPRECATED}.items():
+            if url.endswith(f"/{name}.json"):
+                return httpx.Response(200, json=body)
+        return httpx.Response(404)
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        drift.httpx,
+        "Client",
+        lambda **kw: real_client(transport=httpx.MockTransport(handler), **kw),
+    )
+    monkeypatch.setattr(drift, "ENDPOINTS", (Endpoint("PUT", "/venues/{v}", "1", "1"),))
+    assert drift.main(["--json"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [f["detail"] for f in data["findings"]] == [
+        "change history 2026-04/v/v_deprecated, removal 2026-08-31"
+    ]

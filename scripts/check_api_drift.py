@@ -6,7 +6,11 @@ deprecated sections) and reports, for each endpoint in
 ``ruckus_one.api_versions.ENDPOINTS``:
 
 - removed: the operation is in no published spec
-- deprecated: the operation is in the deprecated section or flagged deprecated
+- deprecated: the operation is in the deprecated section, flagged deprecated,
+  carries a removal notice for a version the SDK pins (the notice sits in the
+  operation description, e.g. "Version application/vnd.ruckus.v1+json will be
+  removed no sooner than 08/31/2026"), or is named on a "Deprecated" page of
+  the API change history
 - newer version: the spec offers a request/response version above the pin
 
 The report also lists the newest batch of the published API change history
@@ -36,6 +40,13 @@ UPCOMING_PATH = "/api/docs/upcoming-changes"
 UPCOMING_DATA_URL = DOCS_URL + "/page-data" + UPCOMING_PATH + "/data.json"
 HTTP_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 VERSION_RE = re.compile(r"application/vnd\.ruckus\.v([\d.]+)\+json")
+REMOVAL_NOTICE_RE = re.compile(
+    r"(?:Content type|Version)\s+application/vnd\.ruckus\.v([\d.]+)\+json\s+"
+    r"will be removed no sooner than\s+(\d{1,2})/(\d{1,2})/(\d{4})",
+    re.IGNORECASE,
+)
+CHANGE_HISTORY_OPERATION_RE = re.compile(r"^(%s)\s+(/\S*)$" % "|".join(HTTP_METHODS))
+REMOVAL_DATE_RE = re.compile(r"(\d{1,2})/(\d{1,2})/(\d{4})")
 
 
 @dataclass(frozen=True)
@@ -47,6 +58,17 @@ class Operation:
     deprecated: bool
     request_version: Optional[str]
     response_version: Optional[str]
+    removals: Tuple[Tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class Notice:
+    """An operation named on a "Deprecated" page of the API change history."""
+
+    method: str
+    template: str
+    page: str
+    removal: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -94,6 +116,19 @@ def latest_version(content_types: Iterable[str]) -> Optional[str]:
         m.group(1) for ct in content_types for m in [VERSION_RE.search(ct)] if m
     ]
     return max(versions, key=version_key) if versions else None
+
+
+def iso_date(month: str, day: str, year: str) -> str:
+    return f"{int(year):04d}-{int(month):02d}-{int(day):02d}"
+
+
+def removal_notices(description: str) -> Tuple[Tuple[str, str], ...]:
+    """(version, ISO removal date) pairs announced in an operation description."""
+    found = {
+        (m.group(1), iso_date(m.group(2), m.group(3), m.group(4)))
+        for m in REMOVAL_NOTICE_RE.finditer(description or "")
+    }
+    return tuple(sorted(found))
 
 
 def spec_slugs(sidebar: Dict[str, Any], section: str) -> List[str]:
@@ -157,6 +192,7 @@ def index_operations(
                     deprecated=deprecated_section or bool(op.get("deprecated")),
                     request_version=latest_version(request_types),
                     response_version=latest_version(response_types),
+                    removals=removal_notices(str(op.get("description") or "")),
                 )
                 key = (method.upper(), normalise_template(path))
                 existing = index.get(key)
@@ -173,17 +209,51 @@ def is_newer(published: Optional[str], pinned: Optional[str]) -> bool:
     return pinned is None or version_key(published) > version_key(pinned)
 
 
+def pinned_removals(endpoint: Endpoint, operation: Operation) -> List[Tuple[str, str]]:
+    """Removal notices that reach the versions this endpoint sends or accepts.
+
+    An endpoint with no pin in either direction sends plain ``application/json``,
+    which Ruckus ties to its oldest version, so every notice reaches it.
+    """
+    pins = {v for v in (endpoint.request_version, endpoint.response_version) if v}
+    return [
+        (version, date)
+        for version, date in operation.removals
+        if not pins or version in pins
+    ]
+
+
 def compare(
-    endpoints: Iterable[Endpoint], index: Dict[Tuple[str, str], Operation]
+    endpoints: Iterable[Endpoint],
+    index: Dict[Tuple[str, str], Operation],
+    notices: Iterable[Notice] = (),
 ) -> List[Finding]:
     findings: List[Finding] = []
+    announced: Dict[Tuple[str, str], Notice] = {}
+    for notice in notices:
+        announced.setdefault((notice.method, notice.template), notice)
     for endpoint in endpoints:
         operation = index.get((endpoint.method, endpoint.template))
         if operation is None:
             findings.append(Finding("removed", endpoint, "not in any published spec"))
             continue
+        removals = pinned_removals(endpoint, operation)
         if operation.deprecated:
             findings.append(Finding("deprecated", endpoint, f"in {operation.spec}"))
+        for version, date in removals:
+            findings.append(
+                Finding(
+                    "deprecated",
+                    endpoint,
+                    f"v{version} removed no sooner than {date} ({operation.spec})",
+                )
+            )
+        notice = announced.get((endpoint.method, endpoint.template))
+        if notice and not operation.deprecated and not removals:
+            when = f", removal {notice.removal}" if notice.removal else ""
+            findings.append(
+                Finding("deprecated", endpoint, f"change history {notice.page}{when}")
+            )
         for direction, published, pinned in (
             ("request", operation.request_version, endpoint.request_version),
             ("response", operation.response_version, endpoint.response_version),
@@ -198,6 +268,61 @@ def compare(
                     )
                 )
     return findings
+
+
+def ast_text(node: Any) -> str:
+    if isinstance(node, str):
+        return node
+    if isinstance(node, dict):
+        return "".join(ast_text(child) for child in node.get("children", []))
+    if isinstance(node, list):
+        return "".join(ast_text(child) for child in node)
+    return ""
+
+
+def deprecation_notices(page_data: Dict[str, Any], page: str) -> List[Notice]:
+    """Operations on a change-history "Deprecated" page.
+
+    Each operation is a level-5 heading ``METHOD /path`` followed by blocks
+    holding a "Deprecation Notice: will be removed on MM/DD/YYYY" line.
+    """
+    article = ((page_data.get("props") or {}).get("ast")) or {}
+    notices: List[Notice] = []
+    current: Optional[Tuple[str, str]] = None
+    removal: Optional[str] = None
+
+    def flush() -> None:
+        if current is not None:
+            method, path = current
+            notices.append(Notice(method, normalise_template(path), page, removal))
+
+    for child in article.get("children", []) if isinstance(article, dict) else []:
+        if not isinstance(child, dict):
+            continue
+        attributes = child.get("attributes") or {}
+        if child.get("name") == "Heading" and attributes.get("level") == 5:
+            flush()
+            match = CHANGE_HISTORY_OPERATION_RE.match(ast_text(child).strip())
+            current = (match.group(1), match.group(2)) if match else None
+            removal = None
+        elif current is not None and removal is None:
+            text = ast_text(child)
+            if "Deprecation Notice" in text:
+                date = REMOVAL_DATE_RE.search(text.split("Deprecation Notice", 1)[1])
+                if date:
+                    removal = iso_date(*date.groups())
+    flush()
+    return notices
+
+
+def deprecated_pages(batches: Iterable[Tuple[str, List[str]]]) -> List[str]:
+    """Change-history page links whose page lists deprecated operations."""
+    return [
+        link
+        for _, links in batches
+        for link in links
+        if link.rstrip("/").rsplit("/", 1)[-1].endswith("_deprecated")
+    ]
 
 
 def upcoming_changes(page_data: Dict[str, Any]) -> List[Dict[str, str]]:
@@ -289,6 +414,17 @@ def fetch_specs(
     return specs, api_sidebar
 
 
+def fetch_notices(client: httpx.Client, links: Iterable[str]) -> List[Notice]:
+    notices: List[Notice] = []
+    for link in links:
+        path = link[len(DOCS_URL) :] if link.startswith(DOCS_URL) else link
+        response = client.get(DOCS_URL + "/page-data" + path + "/data.json")
+        response.raise_for_status()
+        page = path.split("/change_history/", 1)[-1]
+        notices.extend(deprecation_notices(response.json(), page))
+    return notices
+
+
 def fetch_upcoming(client: httpx.Client) -> List[Dict[str, str]]:
     response = client.get(UPCOMING_DATA_URL)
     response.raise_for_status()
@@ -308,14 +444,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             headers={"User-Agent": "api-drift-check"},
         ) as client:
             specs, sidebar = fetch_specs(client)
+            batches = change_history_batches(sidebar)
+            notices = fetch_notices(client, deprecated_pages(batches))
             upcoming = fetch_upcoming(client)
     except (httpx.HTTPError, RuntimeError, ValueError) as exc:
         print(f"API drift check failed: {exc}", file=sys.stderr)
         return 1
 
     report = Report(
-        findings=compare(ENDPOINTS, index_operations(specs)),
-        batches=change_history_batches(sidebar),
+        findings=compare(ENDPOINTS, index_operations(specs), notices),
+        batches=batches,
         upcoming=upcoming,
     )
     markdown = render(report)

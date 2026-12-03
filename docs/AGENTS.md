@@ -45,7 +45,10 @@ Repo root: `tests/`, `scripts/check_api_drift.py`, `Makefile`, `pyproject.toml`.
   which compares `ENDPOINTS` with the OpenAPI specs on docs.ruckus.cloud
   (current and deprecated sections) and reports removed, deprecated and
   newer-versioned operations, the latest API change-history batch and the
-  Upcoming Changes entries. Markdown by default (exit 2 = findings);
+  Upcoming Changes entries. "Deprecated" also covers a removal notice in an
+  operation description for a version the SDK pins ("Version
+  application/vnd.ruckus.v1+json will be removed no sooner than …") and any
+  operation named on a change-history "Deprecated" page. Markdown by default (exit 2 = findings);
   `make -s api-drift ARGS=--json` prints JSON and exits 0 once the check ran.
   The hub's `/maintenance` skill runs it daily.
 - **BaseResource** subclasses set `_required_fields_create` / `_required_fields_update` for validation.
